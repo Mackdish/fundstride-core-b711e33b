@@ -8,11 +8,29 @@ export function NotificationBell({ userId }: { userId: string }) {
   const [open, setOpen] = useState(false);
   const queryClient = useQueryClient();
   const queryKey = ["in-app-notifications", userId];
+  const unreadKey = ["in-app-notifications-unread", userId];
 
-  const { data: notifications = [], isLoading } = useQuery({
-    queryKey,
+  // Badge: a HEAD request that returns only a count (no rows), checked once a minute
+  // while the tab is visible. Costs almost no egress compared with refetching the list.
+  const { data: unreadCount = 0 } = useQuery({
+    queryKey: unreadKey,
     enabled: !!userId,
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
+    queryFn: async () => {
+      const { count, error } = await (supabase as any)
+        .from("in_app_notifications")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", userId)
+        .is("read_at", null);
+      if (error) throw error;
+      return (count ?? 0) as number;
+    },
+  });
+
+  // The full list is only fetched while the panel is open, and again if the unread count changes.
+  const { data: notifications = [], isLoading } = useQuery({
+    queryKey: [...queryKey, unreadCount],
+    enabled: !!userId && open,
     queryFn: async () => {
       const { data, error } = await (supabase as any)
         .from("in_app_notifications")
@@ -35,10 +53,11 @@ export function NotificationBell({ userId }: { userId: string }) {
         .is("read_at", null);
       if (error) throw error;
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: unreadKey });
+      void queryClient.invalidateQueries({ queryKey });
+    },
   });
-
-  const unreadCount = notifications.filter((notification: any) => !notification.read_at).length;
 
   return (
     <div className="relative">

@@ -336,7 +336,11 @@ export const deleteProgressPhoto = createServerFn({ method: "POST" })
       .maybeSingle();
     if (photoError || !photo) throw new Error("Photo not found in your company");
 
-    const { error: storageError } = await admin.storage.from("progress-photos").remove([photo.storage_path]);
+    const { error: storageError } = await admin.storage.from("progress-photos").remove([
+      photo.storage_path,
+      // Thumbnail written next to image uploads; removing a missing file is a no-op.
+      photo.storage_path.replace(/\.[^./]+$/, ".thumb.webp"),
+    ]);
     if (storageError) throw new Error("Unable to remove the photo from private storage");
     const { error } = await (admin as any).from("project_progress_photos")
       .delete().eq("id", photo.id).eq("tenant_id", tenantId);

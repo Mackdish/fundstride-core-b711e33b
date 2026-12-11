@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { ImagePlus, Trash2, Video } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { attachProgressPhoto, deleteProgressPhoto } from "@/lib/project-progress.functions";
+import { FULL_IMAGE, THUMB_IMAGE, isImagePath, resizeImage, thumbnailPath } from "@/lib/image-compress";
 
 type ProgressPhotoGalleryProps = {
   projectId: string;
@@ -21,6 +22,13 @@ const EXTENSION_BY_TYPE: Record<string, string> = {
   "video/webm": "webm",
   "video/quicktime": "mov",
 };
+
+// Signed URLs stay valid for an hour and are reused for most of that time, so the
+// browser can serve repeat views from its cache instead of downloading again.
+const SIGNED_URL_TTL_SECONDS = 60 * 60;
+const SIGNED_URL_REUSE_MS = 50 * 60 * 1000;
+// File names are random UUIDs and never overwritten, so they can be cached for a year.
+const STORAGE_CACHE_CONTROL = "31536000";
 
 export function ProgressPhotoGallery({
   projectId,
@@ -43,13 +51,28 @@ export function ProgressPhotoGallery({
         .order("created_at", { ascending: true });
       if (queryError) throw queryError;
 
-      return Promise.all((data ?? []).map(async (photo: any) => {
-        const { data: signed, error: signedError } = await supabase.storage
-          .from("progress-photos")
-          .createSignedUrl(photo.storage_path, 10 * 60);
-        return { ...photo, signedUrl: signedError ? null : signed?.signedUrl ?? null };
-      }));
+      const rows = data ?? [];
+      if (!rows.length) return [];
+
+      // One request signs every file for this update (instead of one request per file).
+      const bucket = supabase.storage.from("progress-photos");
+      const thumbPaths = rows.filter((p: any) => isImagePath(p.storage_path)).map((p: any) => thumbnailPath(p.storage_path));
+      const [full, thumbs] = await Promise.all([
+        bucket.createSignedUrls(rows.map((p: any) => p.storage_path), SIGNED_URL_TTL_SECONDS),
+        thumbPaths.length ? bucket.createSignedUrls(thumbPaths, SIGNED_URL_TTL_SECONDS) : Promise.resolve({ data: [] as any[] }),
+      ]);
+      const urlFor = (result: { data: any[] | null }, path: string) =>
+        result.data?.find((item: any) => item.path === path && !item.error)?.signedUrl ?? null;
+
+      return rows.map((photo: any) => {
+        const signedUrl = urlFor(full, photo.storage_path);
+        // Photos uploaded before thumbnails existed fall back to the original.
+        const thumbUrl = isImagePath(photo.storage_path) ? urlFor(thumbs, thumbnailPath(photo.storage_path)) : null;
+        return { ...photo, signedUrl, thumbUrl: thumbUrl ?? signedUrl };
+      });
     },
+    staleTime: SIGNED_URL_REUSE_MS,
+    gcTime: SIGNED_URL_REUSE_MS,
   });
 
   const deleteMutation = useMutation({
@@ -80,14 +103,44 @@ export function ProgressPhotoGallery({
     const failures: string[] = [];
     try {
       for (const file of files) {
-        const extension = EXTENSION_BY_TYPE[file.type];
+        const isImage = file.type.startsWith("image/");
+        let body: Blob = file;
+        let extension = EXTENSION_BY_TYPE[file.type];
+        let thumb: Blob | null = null;
+
+        if (isImage) {
+          try {
+            const resized = await resizeImage(file, FULL_IMAGE);
+            // Keep the original if it was already smaller than the re-encoded version.
+            if (resized.blob.size < file.size) {
+              body = resized.blob;
+              extension = resized.extension;
+            }
+            thumb = (await resizeImage(file, THUMB_IMAGE)).blob;
+          } catch (error) {
+            console.warn("[Photos] Compression failed, uploading original:", error);
+          }
+        }
+
         const storagePath = `${tenantId}/${projectId}/${updateId}/${crypto.randomUUID()}.${extension}`;
-        const { error: uploadError } = await supabase.storage
-          .from("progress-photos")
-          .upload(storagePath, file, { contentType: file.type, upsert: false });
+        const bucket = supabase.storage.from("progress-photos");
+        const { error: uploadError } = await bucket.upload(storagePath, body, {
+          contentType: body.type || file.type,
+          cacheControl: STORAGE_CACHE_CONTROL,
+          upsert: false,
+        });
         if (uploadError) {
           failures.push(`${file.name}: ${uploadError.message}`);
           continue;
+        }
+        if (thumb) {
+          // A missing thumbnail only means the gallery shows the full image instead.
+          const { error: thumbError } = await bucket.upload(thumbnailPath(storagePath), thumb, {
+            contentType: thumb.type,
+            cacheControl: STORAGE_CACHE_CONTROL,
+            upsert: false,
+          });
+          if (thumbError) console.warn("[Photos] Thumbnail upload failed:", thumbError.message);
         }
 
         try {
@@ -101,7 +154,7 @@ export function ProgressPhotoGallery({
           });
           uploadedCount += 1;
         } catch (error: any) {
-          await supabase.storage.from("progress-photos").remove([storagePath]);
+          await supabase.storage.from("progress-photos").remove([storagePath, thumbnailPath(storagePath)]);
           failures.push(`${file.name}: ${error?.message ?? "Could not attach photo"}`);
         }
       }
@@ -164,10 +217,10 @@ export function ProgressPhotoGallery({
               {photo.signedUrl ? (
                 <div className="bg-slate-100">
                   {/\.(mp4|webm|mov)$/i.test(photo.storage_path ?? "") ? (
-                    <video src={photo.signedUrl} controls preload="metadata" className="max-h-64 w-full" aria-label={photo.caption || "Project progress video"} />
+                    <video src={photo.signedUrl} controls preload="none" className="max-h-64 w-full" aria-label={photo.caption || "Project progress video"} />
                   ) : (
                     <a href={photo.signedUrl} target="_blank" rel="noreferrer" className="block">
-                      <img src={photo.signedUrl} alt={photo.caption || "Project progress photo"} loading="lazy" className="h-32 w-full object-cover" />
+                      <img src={photo.thumbUrl} alt={photo.caption || "Project progress photo"} loading="lazy" decoding="async" className="h-32 w-full object-cover" />
                     </a>
                   )}
                 </div>
