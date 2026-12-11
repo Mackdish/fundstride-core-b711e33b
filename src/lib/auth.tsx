@@ -48,7 +48,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let active = true;
     let subscription: { unsubscribe: () => void } | undefined;
 
+    let loadedUserId: string | null = null;
+
     const loadContext = async (uid: string) => {
+      loadedUserId = uid;
       try {
         const [{ data: rs, error: roleError }, { data: profile, error: profileError }] =
           await Promise.all([
@@ -117,12 +120,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setUser(nextSession?.user ?? null);
 
           if (!nextSession?.user) {
+            loadedUserId = null;
             setRoles([]);
             setTenant(null);
             setMustChangePassword(false);
             setLoading(false);
             return;
           }
+
+          // Token refreshes (hourly) and SIGNED_IN events fired when a tab regains focus
+          // don't change roles or tenant, so don't re-query them. Server functions still
+          // check account status on every call.
+          const sameUser = loadedUserId === nextSession.user.id;
+          if (event === "TOKEN_REFRESHED" || (event === "SIGNED_IN" && sameUser)) return;
 
           if (event !== "INITIAL_SESSION") {
             setLoading(true);
