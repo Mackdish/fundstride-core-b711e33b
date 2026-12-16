@@ -10,6 +10,8 @@ import { formatKES, formatDate } from "@/lib/format";
 import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
 import { ProjectCustomerAccess } from "@/components/ProjectCustomerAccess";
+import { ProjectProgressUpdates } from "@/components/ProjectProgressUpdates";
+import { ConstructionMilestones } from "@/components/ConstructionMilestones";
 import { ProjectFinancialSummary } from "@/components/ProjectFinancialSummary";
 
 const DOC_TYPES = [
@@ -31,6 +33,7 @@ function ProjectDetail() {
   const [uploading, setUploading] = useState(false);
   const canEdit = hasRole("executive", "super_admin");
   const canManageCustomerAccess = hasRole("platform_admin", "super_admin", "admin", "operations", "operations_officer", "credit", "credit_officer");
+  const canManageProgress = hasRole("platform_admin", "super_admin", "admin", "executive", "operations", "projects", "site_monitoring_officer", "operations_officer", "credit_officer");
   const canViewFinancials = hasRole("super_admin", "platform_admin", "admin", "executive", "finance", "finance_officer", "risk_compliance_officer");
   const canRecordFinancials = hasRole("super_admin", "platform_admin", "admin", "executive", "finance", "finance_officer");
 
@@ -185,6 +188,8 @@ function ProjectDetail() {
             ))}
         </div>
       </div>
+      {canManageProgress && <div className="mt-4"><ProjectProgressUpdates projectId={p.id} /></div>}
+      {canManageProgress && <div className="mt-4"><ConstructionMilestones projectId={p.id} editable /></div>}
       {canManageCustomerAccess && <div className="mt-4"><ProjectCustomerAccess projectId={p.id} /></div>}
       {canViewFinancials && <div className="mt-4"><ProjectFinancialSummary projectId={p.id} canRecordContribution={canRecordFinancials} /></div>}
     </>
